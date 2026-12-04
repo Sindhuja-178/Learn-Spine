@@ -1,4 +1,5 @@
-import { supabase } from './supabase';
+import { supabase, getAuthHeaders } from './supabase';
+import type { SupabaseClient } from '@supabase/supabase-js';
 
 export interface UserSubscription {
   isPro: boolean;
@@ -28,33 +29,7 @@ export function isComplimentaryProEmail(email?: string | null): boolean {
 export async function checkUserSubscription(userId?: string, userEmail?: string | null): Promise<UserSubscription> {
   const cleanEmail = (userEmail || '').trim().toLowerCase();
 
-  // 1. Check real active subscription directly from Stripe API via backend sync first
-  if (cleanEmail && typeof window !== 'undefined') {
-    try {
-      const res = await fetch('/api/stripe/status', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId, email: cleanEmail }),
-      });
-      if (res.ok) {
-        const stripeStatus = await res.json();
-        if (stripeStatus.isPro && stripeStatus.subscriptionId && stripeStatus.subscriptionId !== 'complimentary_pro') {
-          return {
-            isPro: true,
-            status: stripeStatus.status || 'active',
-            customerId: stripeStatus.customerId,
-            subscriptionId: stripeStatus.subscriptionId,
-            currentPeriodEnd: stripeStatus.currentPeriodEnd,
-            cancelAtPeriodEnd: stripeStatus.cancelAtPeriodEnd,
-          };
-        }
-      }
-    } catch (stripeErr) {
-      console.warn('[Subscription] Error querying Stripe status:', stripeErr);
-    }
-  }
-
-  // 2. Check for complimentary Pro whitelist if no real Stripe subscription
+  // 1. Check complimentary VIP Pro whitelist first for instant access
   if (cleanEmail && isComplimentaryProEmail(cleanEmail)) {
     return {
       isPro: true,
@@ -63,6 +38,38 @@ export async function checkUserSubscription(userId?: string, userEmail?: string 
       subscriptionId: 'complimentary_pro',
       cancelAtPeriodEnd: false,
     };
+  }
+
+  // 2. Check real active subscription directly from Stripe API via authenticated backend sync
+  if (cleanEmail && typeof window !== 'undefined') {
+    try {
+      const authHeaders = await getAuthHeaders();
+      if (authHeaders.Authorization) {
+        const res = await fetch('/api/stripe/status', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...authHeaders,
+          },
+          body: JSON.stringify({}),
+        });
+        if (res.ok) {
+          const stripeStatus = await res.json();
+          if (stripeStatus.isPro && stripeStatus.subscriptionId && stripeStatus.subscriptionId !== 'complimentary_pro') {
+            return {
+              isPro: true,
+              status: stripeStatus.status || 'active',
+              customerId: stripeStatus.customerId,
+              subscriptionId: stripeStatus.subscriptionId,
+              currentPeriodEnd: stripeStatus.currentPeriodEnd,
+              cancelAtPeriodEnd: stripeStatus.cancelAtPeriodEnd,
+            };
+          }
+        }
+      }
+    } catch (stripeErr) {
+      console.warn('[Subscription] Error querying Stripe status:', stripeErr);
+    }
   }
 
   // 3. If userEmail wasn't passed directly, check active Supabase session
@@ -112,25 +119,31 @@ export async function checkUserSubscription(userId?: string, userEmail?: string 
       }
     }
 
-    // 3. Fallback: Check active subscription directly from Stripe API via backend sync
+    // 3. Fallback: Check active subscription directly from Stripe API via authenticated backend sync
     if (userEmail && typeof window !== 'undefined') {
       try {
-        const res = await fetch('/api/stripe/status', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ userId, email: userEmail }),
-        });
-        if (res.ok) {
-          const stripeStatus = await res.json();
-          if (stripeStatus.isPro) {
-            return {
-              isPro: true,
-              status: stripeStatus.status || 'active',
-              customerId: stripeStatus.customerId,
-              subscriptionId: stripeStatus.subscriptionId,
-              currentPeriodEnd: stripeStatus.currentPeriodEnd,
-              cancelAtPeriodEnd: stripeStatus.cancelAtPeriodEnd,
-            };
+        const authHeaders = await getAuthHeaders();
+        if (authHeaders.Authorization) {
+          const res = await fetch('/api/stripe/status', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...authHeaders,
+            },
+            body: JSON.stringify({}),
+          });
+          if (res.ok) {
+            const stripeStatus = await res.json();
+            if (stripeStatus.isPro) {
+              return {
+                isPro: true,
+                status: stripeStatus.status || 'active',
+                customerId: stripeStatus.customerId,
+                subscriptionId: stripeStatus.subscriptionId,
+                currentPeriodEnd: stripeStatus.currentPeriodEnd,
+                cancelAtPeriodEnd: stripeStatus.cancelAtPeriodEnd,
+              };
+            }
           }
         }
       } catch (stripeErr) {
@@ -155,14 +168,16 @@ export async function upsertSubscriptionRecord(record: {
   status: string;
   priceId?: string;
   currentPeriodEnd?: Date;
+  client?: SupabaseClient | null;
 }): Promise<boolean> {
-  if (!supabase) {
+  const db = record.client || supabase;
+  if (!db) {
     console.warn('[Subscription] Supabase is not configured to save subscription record.');
     return false;
   }
 
   try {
-    const { error } = await supabase
+    const { error } = await db
       .from('subscriptions')
       .upsert({
         user_id: record.userId,

@@ -6,7 +6,7 @@ import { HeroDropzone } from '@/components/landing/hero-dropzone';
 import { BeforeAfterShowcase } from '@/components/landing/before-after-showcase';
 import { SplitWorkspace } from '@/components/workspace/split-workspace';
 import { DocumentSidebar } from '@/components/workspace/document-sidebar';
-import { ProcessingStepper } from '@/components/workspace/processing-stepper';
+import { ProcessingStepper, type ProcessingProgress } from '@/components/workspace/processing-stepper';
 import { AuthModal } from '@/components/auth-modal';
 import { UpgradeModal } from '@/components/upgrade-modal';
 import { SubscriptionModal } from '@/components/subscription-modal';
@@ -45,6 +45,8 @@ export default function DashboardPage() {
   // Processing state for step-by-step indicator
   const [isProcessing, setIsProcessing] = useState(false);
   const [processingFileName, setProcessingFileName] = useState('');
+  const [processingProgress, setProcessingProgress] = useState<ProcessingProgress | null>(null);
+  const [deletedUndoItem, setDeletedUndoItem] = useState<{ item: HistoryItem; index: number } | null>(null);
 
   // Workspace Sidebar toggle state
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
@@ -220,8 +222,11 @@ export default function DashboardPage() {
       if (!activeUser) return;
       
       setUser(activeUser);
+      checkUserSubscription(activeUser.id, activeUser.email).then((sub) => {
+        setIsPro(sub.isPro);
+      });
 
-      const unsynced = history.filter((item) => !item.isSynced);
+      const unsynced = history.filter((item) => !item.isSynced && !item.id.startsWith('sample-'));
       if (unsynced.length > 0) {
         const syncRows = unsynced.map((item) => ({
           title: item.title,
@@ -359,15 +364,23 @@ export default function DashboardPage() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  // Delete an item from history
+  // Delete an item from history with Poka-Yoke Undo safety net
   const deleteHistoryItem = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    
+
+    const targetIndex = history.findIndex((item) => item.id === id);
+    const targetItem = targetIndex >= 0 ? history[targetIndex] : undefined;
     const updated = history.filter((item) => item.id !== id);
     saveLocalHistoryOnly(updated);
 
-    const targetItem = history.find((item) => item.id === id);
-    if (supabase && id.includes('-')) {
+    if (targetItem) {
+      setDeletedUndoItem({ item: targetItem, index: targetIndex });
+      setTimeout(() => {
+        setDeletedUndoItem((prev) => (prev?.item.id === id ? null : prev));
+      }, 6000);
+    }
+
+    if (supabase && id.includes('-') && !id.startsWith('session-') && !id.startsWith('sample-')) {
       try {
         await supabase
           .from('study_materials')
@@ -377,9 +390,75 @@ export default function DashboardPage() {
         console.error('Failed to delete from Supabase:', err);
       }
     }
-    
-    if (currentMaterials && targetItem?.materials === currentMaterials) {
+
+    if (activeItemId === id) {
       handleBackToDashboard();
+    }
+  };
+
+  // Undo last deleted kit
+  const handleUndoDelete = async () => {
+    if (!deletedUndoItem) return;
+    const { item, index } = deletedUndoItem;
+    setDeletedUndoItem(null);
+
+    let restored = { ...item };
+    if (supabase && restored.isSynced && user) {
+      try {
+        const { data } = await supabase
+          .from('study_materials')
+          .insert([{
+            title: restored.title,
+            source_type: restored.type,
+            materials: restored.materials,
+            user_id: user.id,
+          }])
+          .select();
+        if (data && data[0]) {
+          restored = { ...restored, id: data[0].id, isSynced: true };
+        }
+      } catch (err) {
+        console.warn('Could not re-sync restored kit:', err);
+      }
+    }
+
+    const next = [...history];
+    next.splice(Math.min(index, next.length), 0, restored);
+    saveLocalHistoryOnly(next);
+  };
+
+  // Persist inline edits & study progress (flashcard ratings / quiz state)
+  const handleUpdateMaterials = async (updatedMaterials: StudyMaterial) => {
+    setCurrentMaterials(updatedMaterials);
+
+    const updatedHistory = history.map((item) =>
+      item.id === activeItemId
+        ? {
+            ...item,
+            materials: updatedMaterials,
+            subject: updatedMaterials.subject || item.subject,
+            tags: updatedMaterials.tags || item.tags,
+          }
+        : item
+    );
+    saveLocalHistoryOnly(updatedHistory);
+
+    const activeItem = history.find((item) => item.id === activeItemId);
+    if (
+      supabase &&
+      activeItem?.isSynced &&
+      activeItemId &&
+      !activeItemId.startsWith('session-') &&
+      !activeItemId.startsWith('sample-')
+    ) {
+      try {
+        await supabase
+          .from('study_materials')
+          .update({ materials: updatedMaterials })
+          .eq('id', activeItemId);
+      } catch (err) {
+        console.warn('Failed to persist study kit update to Supabase:', err);
+      }
     }
   };
 
@@ -486,7 +565,48 @@ export default function DashboardPage() {
         isOpen={isUpgradeModalOpen}
         onClose={() => setIsUpgradeModalOpen(false)}
         pageCountNotice={upgradeNoticePages}
+        onRequireAuth={() => setIsAuthModalOpen(true)}
       />
+
+      {/* Undo Delete Toast */}
+      {deletedUndoItem && (
+        <div
+          style={{
+            position: 'fixed',
+            bottom: '1.5rem',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 80,
+            backgroundColor: '#0f172a',
+            color: '#ffffff',
+            padding: '0.75rem 1.25rem',
+            borderRadius: '12px',
+            boxShadow: 'var(--shadow-lg)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '1rem',
+            fontSize: '0.85rem',
+          }}
+        >
+          <span>Deleted &ldquo;{deletedUndoItem.item.title}&rdquo;</span>
+          <button
+            type="button"
+            onClick={handleUndoDelete}
+            style={{
+              background: '#4f46e5',
+              color: '#ffffff',
+              border: 'none',
+              borderRadius: '6px',
+              padding: '0.3rem 0.75rem',
+              fontSize: '0.78rem',
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
+            Undo
+          </button>
+        </div>
+      )}
 
       {/* Subscription Management & Unsubscribe modal */}
       <SubscriptionModal
@@ -700,22 +820,29 @@ export default function DashboardPage() {
       </nav>
 
       {/* Main Workspace or Landing Viewport */}
-      <main style={{ flex: 1, padding: currentMaterials ? '1.25rem' : '0 1.5rem' }}>
+      <main style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: currentMaterials ? '1rem 1.25rem' : '0 1.5rem' }}>
         
         {/* Step-by-Step Processing Overlay */}
         {isProcessing ? (
           <div style={{ padding: '4rem 1rem' }}>
-            <ProcessingStepper fileName={processingFileName} isProcessing={isProcessing} />
+            <ProcessingStepper
+              fileName={processingFileName}
+              isProcessing={isProcessing}
+              progress={processingProgress}
+            />
           </div>
         ) : currentMaterials ? (
           /* Two-Pane Split Study Workspace View with Collapsible Navigation Sidebar */
           <div
             style={{
+              width: '100%',
               maxWidth: '1600px',
               margin: '0 auto',
               display: 'flex',
               gap: '1.25rem',
-              height: 'calc(100vh - 100px)'
+              height: 'max(580px, calc(100vh - 168px))',
+              minHeight: 0,
+              overflow: 'hidden',
             }}
           >
             {/* Collapsible Document Library Sidebar */}
@@ -738,6 +865,12 @@ export default function DashboardPage() {
                 materials={currentMaterials}
                 sourceText={currentSourceText}
                 shareId={activeItemId}
+                isPro={isPro}
+                onRequirePro={() => {
+                  setUpgradeNoticePages(undefined);
+                  setIsUpgradeModalOpen(true);
+                }}
+                onUpdateMaterials={handleUpdateMaterials}
                 onShare={async () => {
                   const targetItem = history.find((h) => h.id === activeItemId) || history[0];
                   if (targetItem) {
@@ -791,14 +924,20 @@ export default function DashboardPage() {
                   onSelectSample={handleSelectSample}
                   onStartProcessing={(name) => {
                     setProcessingFileName(name);
+                    setProcessingProgress(null);
                     setIsProcessing(true);
                   }}
-                  onFinishProcessing={() => setIsProcessing(false)}
+                  onProgressUpdate={(prog) => setProcessingProgress(prog)}
+                  onFinishProcessing={() => {
+                    setIsProcessing(false);
+                    setProcessingProgress(null);
+                  }}
                   isPro={isPro}
                   onRequirePro={(pages) => {
                     setUpgradeNoticePages(pages);
                     setIsUpgradeModalOpen(true);
                   }}
+                  onRequireAuth={() => setIsAuthModalOpen(true)}
                 />
               </div>
             </section>
@@ -997,7 +1136,7 @@ export default function DashboardPage() {
                     </div>
                     <ul style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', fontSize: '0.875rem', color: '#475569' }}>
                       <li style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                        <Check className="w-4 h-4 text-emerald-600 shrink-0" /> <strong>Up to 100 pages per PDF</strong> (full books & guides)
+                        <Check className="w-4 h-4 text-emerald-600 shrink-0" /> <strong>Entire Books (up to 1,500 pages)</strong> &amp; chapter/page targeting
                       </li>
                       <li style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                         <Check className="w-4 h-4 text-emerald-600 shrink-0" /> <strong>High-res PNG, SVG & PDF flowchart downloads</strong>

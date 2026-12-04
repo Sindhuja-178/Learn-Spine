@@ -16,6 +16,14 @@ export interface QuizQuestion {
   sourceExcerpt?: string;
 }
 
+export interface StudyProgress {
+  flashcardRatings?: Record<number, 'hard' | 'good' | 'easy'>;
+  quizAnswers?: { questionIndex: number; selected: number; correct: number }[];
+  quizScore?: number;
+  quizCurrentIndex?: number;
+  quizIsComplete?: boolean;
+}
+
 export interface StudyMaterial {
   mermaid_code: string;
   flashcards: Flashcard[];
@@ -23,6 +31,9 @@ export interface StudyMaterial {
   sourceText?: string;
   subject?: string;
   tags?: string[];
+  progress?: StudyProgress;
+  truncationNotice?: string;
+  focusSummary?: string;
 }
 
 export interface HistoryItem {
@@ -51,6 +62,9 @@ export interface PDFMetadata {
   fileName?: string;
   fileSize?: number; // in bytes
   pageCount?: number;
+  selectedPageCount?: number;
+  matchedChapters?: string[];
+  samplingNotice?: string;
 }
 
 export interface DocumentMetrics {

@@ -1,28 +1,43 @@
 import { NextResponse } from 'next/server';
 import { stripe } from '@/lib/stripe';
-import { checkUserSubscription } from '@/lib/subscription';
+import { getVerifiedUser, unauthorizedResponse } from '@/lib/server-auth';
+import { createServerSupabaseClient } from '@/lib/supabase';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(request: Request) {
   try {
-    const body = await request.json().catch(() => ({}));
-    const { userId, customerId: directCustomerId, returnUrl, email } = body;
-
-    const requestOrigin = request.headers.get('origin') || process.env.NEXT_PUBLIC_APP_URL || 'https://learnspine.se';
-    const baseUrl = returnUrl || requestOrigin;
-
-    let targetCustomerId = directCustomerId;
-
-    if (!targetCustomerId && userId) {
-      const sub = await checkUserSubscription(userId, email);
-      targetCustomerId = sub.customerId;
+    const verifiedUser = await getVerifiedUser(request);
+    if (!verifiedUser) {
+      return unauthorizedResponse('Authentication required to open the billing portal.');
     }
 
-    if (!targetCustomerId && email) {
-      const cleanEmail = email.trim().toLowerCase();
+    const body = await request.json().catch(() => ({}));
+    const { returnUrl } = body;
+
+    const requestOrigin = request.headers.get('origin') || process.env.NEXT_PUBLIC_APP_URL || 'https://learnspine.se';
+    const baseUrl = (typeof returnUrl === 'string' && returnUrl.startsWith(requestOrigin)) ? returnUrl : requestOrigin;
+
+    let targetCustomerId = '';
+
+    // 1. Look up customer in Supabase for verified userId
+    const serverSupabase = createServerSupabaseClient(verifiedUser.accessToken);
+    if (serverSupabase) {
+      const { data } = await serverSupabase
+        .from('subscriptions')
+        .select('stripe_customer_id')
+        .eq('user_id', verifiedUser.id)
+        .maybeSingle();
+
+      if (data?.stripe_customer_id && data.stripe_customer_id !== 'complimentary_pro') {
+        targetCustomerId = data.stripe_customer_id;
+      }
+    }
+
+    // 2. Fallback: look up customer in Stripe by verified email
+    if (!targetCustomerId) {
       const customers = await stripe.customers.list({
-        email: cleanEmail,
+        email: verifiedUser.email,
         limit: 1,
       });
       if (customers.data.length > 0) {

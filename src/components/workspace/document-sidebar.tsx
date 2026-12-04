@@ -44,6 +44,7 @@ export function DocumentSidebar({
 }: DocumentSidebarProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedTag, setSelectedTag] = useState('All');
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
 
   // Filtered documents
   const filteredItems = useMemo(() => {
@@ -57,28 +58,36 @@ export function DocumentSidebar({
 
       if (selectedTag === 'All') return true;
       if (selectedTag === 'Recent') return true; // Already ordered by recent
+      const subjectLower = (item.subject || '').toLowerCase();
+      const tagsLower = (item.tags || []).map((t) => t.toLowerCase());
+      const titleLower = item.title.toLowerCase();
+
       if (selectedTag === 'Medicine') {
         return (
-          item.subject?.toLowerCase().includes('med') ||
-          item.tags?.some((t) => t.toLowerCase().includes('cardio') || t.toLowerCase().includes('med')) ||
-          item.title.toLowerCase().includes('stemi')
+          subjectLower.includes('med') ||
+          subjectLower.includes('health') ||
+          subjectLower.includes('bio') ||
+          tagsLower.some((t) => t.includes('cardio') || t.includes('med') || t.includes('clinical')) ||
+          titleLower.includes('stemi')
         );
       }
       if (selectedTag === 'Law') {
         return (
-          item.subject?.toLowerCase().includes('law') ||
-          item.tags?.some((t) => t.toLowerCase().includes('law') || t.toLowerCase().includes('delaware')) ||
-          item.title.toLowerCase().includes('fiduciary') ||
-          item.title.toLowerCase().includes('caremark')
+          subjectLower.includes('law') ||
+          subjectLower.includes('legal') ||
+          tagsLower.some((t) => t.includes('law') || t.includes('delaware') || t.includes('legal')) ||
+          titleLower.includes('fiduciary') ||
+          titleLower.includes('caremark')
         );
       }
       if (selectedTag === 'Tech') {
         return (
-          item.subject?.toLowerCase().includes('tech') ||
-          item.subject?.toLowerCase().includes('computer') ||
-          item.tags?.some((t) => t.toLowerCase().includes('tech') || t.toLowerCase().includes('raft') || t.toLowerCase().includes('distributed')) ||
-          item.title.toLowerCase().includes('raft') ||
-          item.title.toLowerCase().includes('architecture')
+          subjectLower.includes('tech') ||
+          subjectLower.includes('computer') ||
+          subjectLower.includes('eng') ||
+          tagsLower.some((t) => t.includes('tech') || t.includes('raft') || t.includes('distributed') || t.includes('software')) ||
+          titleLower.includes('raft') ||
+          titleLower.includes('architecture')
         );
       }
 
@@ -86,8 +95,9 @@ export function DocumentSidebar({
     });
   }, [items, searchQuery, selectedTag]);
 
-  // Usage stats: 3 free document processing slots on basic tier
-  const freeDocsUsed = Math.min(items.length, 3);
+  // Usage stats: count user-generated kits (excluding built-in samples)
+  const generatedCount = items.filter((i) => !i.id.startsWith('sample-')).length;
+  const freeDocsUsed = Math.min(generatedCount, 3);
   const freeDocsMax = 3;
   const isAtLimit = !isPro && freeDocsUsed >= freeDocsMax;
 
@@ -296,14 +306,61 @@ export function DocumentSidebar({
                       {item.title}
                     </div>
 
-                    <button
-                      onClick={(e) => onDeleteItem(item.id, e)}
-                      className="btn-ghost"
-                      style={{ width: '22px', height: '22px', padding: 0, opacity: 0.6 }}
-                      title="Delete study kit"
-                    >
-                      <Trash2 className="w-3.5 h-3.5 text-slate-400 hover:text-red-600" />
-                    </button>
+                    {pendingDeleteId === item.id ? (
+                      <div
+                        style={{ display: 'flex', alignItems: 'center', gap: '0.25rem' }}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          onClick={(e) => {
+                            setPendingDeleteId(null);
+                            onDeleteItem(item.id, e);
+                          }}
+                          style={{
+                            padding: '2px 6px',
+                            fontSize: '0.68rem',
+                            fontWeight: 700,
+                            borderRadius: '4px',
+                            border: 'none',
+                            backgroundColor: '#dc2626',
+                            color: '#ffffff',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Delete
+                        </button>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPendingDeleteId(null);
+                          }}
+                          style={{
+                            padding: '2px 5px',
+                            fontSize: '0.68rem',
+                            fontWeight: 600,
+                            borderRadius: '4px',
+                            border: '1px solid #cbd5e1',
+                            backgroundColor: '#ffffff',
+                            color: '#475569',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setPendingDeleteId(item.id);
+                        }}
+                        className="btn-ghost"
+                        style={{ width: '22px', height: '22px', padding: 0, opacity: 0.6 }}
+                        title="Delete study kit"
+                      >
+                        <Trash2 className="w-3.5 h-3.5 text-slate-400 hover:text-red-600" />
+                      </button>
+                    )}
                   </div>
 
                   {/* Compact Status Badges */}

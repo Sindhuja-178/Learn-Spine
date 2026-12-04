@@ -2,15 +2,16 @@
 
 import { useState } from 'react';
 import { Sparkles, Check, X, ShieldCheck, Zap, Download, Layers, ArrowRight, Loader2 } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
+import { getAuthHeaders } from '@/lib/supabase';
 
 interface UpgradeModalProps {
   isOpen: boolean;
   onClose: () => void;
   pageCountNotice?: number;
+  onRequireAuth?: () => void;
 }
 
-export function UpgradeModal({ isOpen, onClose, pageCountNotice }: UpgradeModalProps) {
+export function UpgradeModal({ isOpen, onClose, pageCountNotice, onRequireAuth }: UpgradeModalProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -21,28 +22,36 @@ export function UpgradeModal({ isOpen, onClose, pageCountNotice }: UpgradeModalP
     setError('');
 
     try {
-      let userEmail: string | undefined = undefined;
-      let userId: string | undefined = undefined;
-
-      if (supabase) {
-        const { data: { session } } = await supabase.auth.getSession();
-        if (session?.user) {
-          userEmail = session.user.email;
-          userId = session.user.id;
+      const authHeaders = await getAuthHeaders();
+      if (!authHeaders.Authorization) {
+        setLoading(false);
+        if (onRequireAuth) {
+          onClose();
+          onRequireAuth();
+          return;
         }
+        throw new Error('Please sign in or create a free account before upgrading to Pro.');
       }
 
       const response = await fetch('/api/stripe/checkout', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...authHeaders,
+        },
         body: JSON.stringify({
-          userId,
-          email: userEmail,
           returnUrl: window.location.origin,
         }),
       });
 
       const data = await response.json();
+
+      if (response.status === 401 && onRequireAuth) {
+        setLoading(false);
+        onClose();
+        onRequireAuth();
+        return;
+      }
 
       if (!response.ok || !data.success || !data.url) {
         throw new Error(data.error || 'Could not initiate checkout. Please try again.');
@@ -173,7 +182,7 @@ export function UpgradeModal({ isOpen, onClose, pageCountNotice }: UpgradeModalP
           >
             <Layers style={{ width: '18px', height: '18px', color: '#ea580c', flexShrink: 0, marginTop: '2px' }} />
             <span>
-              Your document contains <strong>{pageCountNotice} pages</strong>. The free tier supports up to 10 pages. Upgrade to Pro to process the full document!
+              Your selected scope contains <strong>{pageCountNotice} pages</strong>. The free tier supports up to 10 pages per run (you can slice any 10-page range for free, or upgrade to Pro for entire books!).
             </span>
           </div>
         ) : (
@@ -231,7 +240,7 @@ export function UpgradeModal({ isOpen, onClose, pageCountNotice }: UpgradeModalP
             <div style={{ width: '22px', height: '22px', borderRadius: '9999px', backgroundColor: '#ecfdf5', color: '#16a34a', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
               <Check style={{ width: '13px', height: '13px' }} />
             </div>
-            <span><strong>Up to 100 pages per document</strong> (Full course books)</span>
+            <span><strong>Entire Books (up to 1,500 pages)</strong> &amp; Chapter Targeting</span>
           </li>
           <li style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
             <div style={{ width: '22px', height: '22px', borderRadius: '9999px', backgroundColor: '#ecfdf5', color: '#16a34a', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>

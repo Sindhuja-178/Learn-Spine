@@ -3,50 +3,57 @@
 import { useState, useEffect } from 'react';
 import { CheckCircle2, Loader2, Sparkles, FileText, Cpu, BrainCircuit } from 'lucide-react';
 
+export interface ProcessingProgress {
+  stage: 'extracting' | 'chunking' | 'generating' | 'merging';
+  completedChunks: number;
+  totalChunks: number;
+  message?: string;
+}
+
 interface ProcessingStepperProps {
   fileName?: string;
   isProcessing: boolean;
+  progress?: ProcessingProgress | null;
 }
 
 const STEPS = [
   {
     id: 1,
     title: 'Extracting document structure...',
-    description: 'Parsing headers, paragraphs, and hierarchical concepts',
+    description: 'Parsing headers, paragraphs, and verifying page limits',
     icon: FileText
   },
   {
     id: 2,
     title: 'Mapping core concepts...',
-    description: 'Synthesizing conceptual connections and topic taxonomy with Gemini AI',
+    description: 'Synthesizing conceptual connections and source citations with Gemini AI',
     icon: Cpu
   },
   {
     id: 3,
     title: 'Generating flowcharts, flashcards & quizzes...',
-    description: 'Constructing interactive visual diagrams, 3D cards, and verified assessment items',
+    description: 'Constructing interactive diagrams, 3D cards, and verified quizzes',
     icon: BrainCircuit
   }
 ];
 
-export function ProcessingStepper({ fileName, isProcessing }: ProcessingStepperProps) {
-  const [currentStep, setCurrentStep] = useState(1);
+export function ProcessingStepper({ fileName, isProcessing, progress }: ProcessingStepperProps) {
+  const [fallbackStep, setFallbackStep] = useState(1);
   const [seconds, setSeconds] = useState(0);
 
   useEffect(() => {
     if (!isProcessing) {
-      setCurrentStep(1);
+      setFallbackStep(1);
       setSeconds(0);
       return;
     }
 
-    // Step pacing based on typical Gemini 2.5/Flash processing times
     const timer = setInterval(() => {
       setSeconds((s) => s + 1);
     }, 1000);
 
-    const step1Timer = setTimeout(() => setCurrentStep(2), 2400);
-    const step2Timer = setTimeout(() => setCurrentStep(3), 6500);
+    const step1Timer = setTimeout(() => setFallbackStep(2), 2400);
+    const step2Timer = setTimeout(() => setFallbackStep(3), 6500);
 
     return () => {
       clearInterval(timer);
@@ -56,6 +63,14 @@ export function ProcessingStepper({ fileName, isProcessing }: ProcessingStepperP
   }, [isProcessing]);
 
   if (!isProcessing) return null;
+
+  const currentStep = progress
+    ? progress.stage === 'extracting'
+      ? 1
+      : progress.stage === 'chunking' || progress.stage === 'generating'
+        ? 2
+        : 3
+    : fallbackStep;
 
   return (
     <div
@@ -88,17 +103,33 @@ export function ProcessingStepper({ fileName, isProcessing }: ProcessingStepperP
       <h3 style={{ fontSize: '1.25rem', fontWeight: 700, color: '#0f172a', marginBottom: '0.25rem' }}>
         Building Your Study Kit
       </h3>
-      <p style={{ fontSize: '0.85rem', color: '#64748b', marginBottom: '2rem' }}>
+      <p style={{ fontSize: '0.85rem', color: '#64748b', marginBottom: '0.75rem' }}>
         {fileName ? `Analyzing "${fileName}"` : 'Processing submitted text...'} ({seconds}s elapsed)
       </p>
+      {progress?.message && (
+        <div
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '0.4rem',
+            padding: '0.25rem 0.75rem',
+            borderRadius: '999px',
+            backgroundColor: '#eef2ff',
+            color: '#4338ca',
+            fontSize: '0.75rem',
+            fontWeight: 600,
+            marginBottom: '1.5rem'
+          }}
+        >
+          <span>{progress.message}</span>
+        </div>
+      )}
 
       {/* Step Progress List */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', textAlign: 'left', marginBottom: '1.5rem' }}>
         {STEPS.map((step) => {
           const isCompleted = currentStep > step.id;
           const isActive = currentStep === step.id;
-          const isPending = currentStep < step.id;
-          const Icon = step.icon;
 
           return (
             <div
@@ -150,7 +181,9 @@ export function ProcessingStepper({ fileName, isProcessing }: ProcessingStepperP
                   {step.title}
                 </div>
                 <div style={{ fontSize: '0.75rem', color: '#64748b', marginTop: '2px' }}>
-                  {step.description}
+                  {step.id === 2 && progress && progress.totalChunks > 1
+                    ? `Processing section ${Math.min(progress.completedChunks + 1, progress.totalChunks)} of ${progress.totalChunks}`
+                    : step.description}
                 </div>
               </div>
             </div>
@@ -159,7 +192,7 @@ export function ProcessingStepper({ fileName, isProcessing }: ProcessingStepperP
       </div>
 
       <div style={{ fontSize: '0.75rem', color: '#94a3b8' }}>
-        Using Google Gemini AI • Generates deterministic flowcharts & source-verified cards
+        Using Google Gemini AI • Generates structured flowcharts & source-verified cards
       </div>
     </div>
   );

@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react';
 import { Sparkles, Check, X, ShieldCheck, AlertTriangle, ExternalLink, Loader2, Calendar, RefreshCw } from 'lucide-react';
 import { isComplimentaryProEmail, UserSubscription } from '@/lib/subscription';
+import { getAuthHeaders } from '@/lib/supabase';
 
 interface SubscriptionModalProps {
   isOpen: boolean;
@@ -50,11 +51,14 @@ export function SubscriptionModal({
     setLoading(true);
     setError(null);
 
-    fetch('/api/stripe/status', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ userId, email: userEmail, includeDocuments: true }),
-    })
+    getAuthHeaders()
+      .then((authHeaders) =>
+        fetch('/api/stripe/status', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...authHeaders },
+          body: JSON.stringify({ includeDocuments: true }),
+        })
+      )
       .then((res) => res.json())
       .then((data) => {
         if (!isMounted) return;
@@ -119,12 +123,11 @@ export function SubscriptionModal({
     setSuccessMessage(null);
 
     try {
+      const authHeaders = await getAuthHeaders();
       const res = await fetch('/api/stripe/cancel', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
-          userId,
-          email: userEmail,
           subscriptionId: subData?.subscriptionId,
           action,
         }),
@@ -177,13 +180,11 @@ export function SubscriptionModal({
     setError(null);
 
     try {
+      const authHeaders = await getAuthHeaders();
       const res = await fetch('/api/stripe/portal', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
-          userId,
-          email: userEmail,
-          customerId: subData?.customerId,
           returnUrl: window.location.origin,
         }),
       });

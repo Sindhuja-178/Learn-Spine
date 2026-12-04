@@ -1,9 +1,10 @@
 'use client';
 
 import { useState, useRef } from 'react';
-import { Upload, FileText, Sparkles, AlertCircle, X } from 'lucide-react';
+import { Upload, FileText, Sparkles, X } from 'lucide-react';
 import type { StudyMaterial, PDFMetadata } from '@/types';
 import { extractPDFWithMetadata } from '@/lib/pdf-client';
+import { getAuthHeaders } from '@/lib/supabase';
 import { ErrorPopup } from '@/components/error-popup';
 
 function formatErrorMessage(raw: string): string {
@@ -42,6 +43,9 @@ export function TextInput({ onSuccess, isPro = false, onRequirePro }: TextInputP
   const [error, setError] = useState('');
   const [quizCount, setQuizCount] = useState(10);
   const [flashcardCount, setFlashcardCount] = useState(10);
+  const [pageRange, setPageRange] = useState('');
+  const [chapters, setChapters] = useState('');
+  const [customPrompt, setCustomPrompt] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   async function handleSubmit(e: React.FormEvent) {
@@ -63,11 +67,17 @@ export function TextInput({ onSuccess, isPro = false, onRequirePro }: TextInputP
       if (file) {
         if (file.name.toLowerCase().endsWith('.pdf')) {
           try {
-            const pdfResult = await extractPDFWithMetadata(file);
-            if (!isPro && pdfResult.metadata.pageCount && pdfResult.metadata.pageCount > 10) {
+            const pdfResult = await extractPDFWithMetadata(file, {
+              maxChars: isPro ? 350000 : 25000,
+              pageRange: pageRange.trim() || undefined,
+              chapters: chapters.trim() || undefined,
+              customPrompt: customPrompt.trim() || undefined,
+            });
+            const selectedPages = pdfResult.metadata.selectedPageCount || pdfResult.metadata.pageCount || 0;
+            if (!isPro && selectedPages > 10) {
               setLoading(false);
               if (onRequirePro) {
-                onRequirePro(pdfResult.metadata.pageCount);
+                onRequirePro(selectedPages);
                 return;
               }
             }
@@ -105,10 +115,12 @@ export function TextInput({ onSuccess, isPro = false, onRequirePro }: TextInputP
         }
       }
 
+      const authHeaders = await getAuthHeaders();
       const response = await fetch('/api/process', {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/json'
+          'Content-Type': 'application/json',
+          ...authHeaders,
         },
         body: JSON.stringify({
           title: title || (file ? file.name.replace(/\.[^/.]+$/, "") : 'Pasted Document'),
@@ -117,6 +129,9 @@ export function TextInput({ onSuccess, isPro = false, onRequirePro }: TextInputP
           fileBase64: fileBase64ToSend || undefined,
           fileName: file?.name || undefined,
           pdfInfo,
+          pageRange: pageRange.trim() || undefined,
+          chapters: chapters.trim() || undefined,
+          customPrompt: customPrompt.trim() || undefined,
           quizCount: Number(quizCount),
           flashcardCount: Number(flashcardCount)
         })
@@ -151,7 +166,7 @@ export function TextInput({ onSuccess, isPro = false, onRequirePro }: TextInputP
       } else {
         setError(formatErrorMessage(result.error || 'Failed to generate study materials.'));
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Document processing error:', err);
       const msg = err instanceof Error ? err.message : 'An unexpected error occurred. Please try again.';
       setError(formatErrorMessage(msg));
@@ -208,8 +223,11 @@ export function TextInput({ onSuccess, isPro = false, onRequirePro }: TextInputP
             style={{ appearance: 'none', backgroundImage: 'url("data:image/svg+xml;charset=UTF-8,%3csvg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 24 24\' fill=\'none\' stroke=\'%2378716c\' stroke-width=\'2\' stroke-linecap=\'round\' stroke-linejoin=\'round\'%3e%3cpolyline points=\'6 9 12 15 18 9\'%3e%3c/polyline%3e%3c/svg%3e")', backgroundRepeat: 'no-repeat', backgroundPosition: 'right 1rem center', backgroundSize: '1rem' }}
           >
             <option value={10}>10 Questions</option>
-            <option value={25}>25 Questions (For longer texts)</option>
-            <option value={50}>50 Questions (For comprehensive study)</option>
+            <option value={20}>20 Questions (Standard)</option>
+            <option value={30}>30 Questions (Deep Assessment)</option>
+            <option value={50}>50 Questions (Comprehensive)</option>
+            <option value={75}>75 Questions (Exam Prep)</option>
+            <option value={100}>100 Questions (Full Mastery)</option>
           </select>
         </div>
 
@@ -225,8 +243,11 @@ export function TextInput({ onSuccess, isPro = false, onRequirePro }: TextInputP
             style={{ appearance: 'none', backgroundImage: 'url("data:image/svg+xml;charset=UTF-8,%3csvg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 24 24\' fill=\'none\' stroke=\'%2378716c\' stroke-width=\'2\' stroke-linecap=\'round\' stroke-linejoin=\'round\'%3e%3cpolyline points=\'6 9 12 15 18 9\'%3e%3c/polyline%3e%3c/svg%3e")', backgroundRepeat: 'no-repeat', backgroundPosition: 'right 1rem center', backgroundSize: '1rem' }}
           >
             <option value={10}>10 Flashcards</option>
-            <option value={25}>25 Flashcards (Detailed)</option>
-            <option value={50}>50 Flashcards (Mastery)</option>
+            <option value={20}>20 Flashcards (Comprehensive)</option>
+            <option value={30}>30 Flashcards (Exam Mastery)</option>
+            <option value={50}>50 Flashcards (Extensive Deck)</option>
+            <option value={75}>75 Flashcards (Deep Recall)</option>
+            <option value={100}>100 Flashcards (Complete Bank)</option>
           </select>
         </div>
       </div>
@@ -303,6 +324,31 @@ export function TextInput({ onSuccess, isPro = false, onRequirePro }: TextInputP
         className="input-field"
         style={{ minHeight: '160px', fontFamily: 'inherit', resize: 'vertical' }}
         placeholder="Paste your study content here (articles, notes, lectures)..."
+      />
+
+      {/* Book Scope & Prompt Box */}
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
+        <input
+          type="text"
+          value={pageRange}
+          onChange={(e) => setPageRange(e.target.value)}
+          className="input-field"
+          placeholder="Page range (e.g. 1-10, 24-35)"
+        />
+        <input
+          type="text"
+          value={chapters}
+          onChange={(e) => setChapters(e.target.value)}
+          className="input-field"
+          placeholder="Chapters (e.g. Chapter 2, Chapter 5)"
+        />
+      </div>
+      <textarea
+        value={customPrompt}
+        onChange={(e) => setCustomPrompt(e.target.value.slice(0, 1000))}
+        className="input-field"
+        style={{ minHeight: '72px', fontFamily: 'inherit', resize: 'vertical' }}
+        placeholder="Optional prompt: specify chapters, page limits, or custom study focus..."
       />
 
       {/* Submit */}

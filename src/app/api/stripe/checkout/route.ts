@@ -2,13 +2,21 @@ import { NextResponse } from 'next/server';
 import type Stripe from 'stripe';
 import { stripe, getOrCreateProPrice, getOrCreateStripeCustomer } from '@/lib/stripe';
 import { isComplimentaryProEmail } from '@/lib/subscription';
+import { getVerifiedUser, unauthorizedResponse } from '@/lib/server-auth';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(request: Request) {
   try {
+    const verifiedUser = await getVerifiedUser(request);
+    if (!verifiedUser) {
+      return unauthorizedResponse('Please sign in or create a free account before upgrading to Pro.');
+    }
+
     const body = await request.json().catch(() => ({}));
-    const { userId, email, returnUrl } = body;
+    const { returnUrl } = body;
+    const userId = verifiedUser.id;
+    const email = verifiedUser.email;
 
     // Check for complimentary VIP Pro email
     if (isComplimentaryProEmail(email)) {
@@ -18,9 +26,9 @@ export async function POST(request: Request) {
       }, { status: 400 });
     }
 
-    // Resolve application base URL
+    // Resolve application base URL safely (prevent open redirect to arbitrary external origins)
     const requestOrigin = request.headers.get('origin') || process.env.NEXT_PUBLIC_APP_URL || 'https://learnspine.se';
-    const baseUrl = returnUrl || requestOrigin;
+    const baseUrl = (typeof returnUrl === 'string' && returnUrl.startsWith(requestOrigin)) ? returnUrl : requestOrigin;
 
     // 1. Ensure 69 SEK/month Price exists
     let priceId = await getOrCreateProPrice();

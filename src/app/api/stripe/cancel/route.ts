@@ -1,24 +1,32 @@
 import { NextResponse } from 'next/server';
 import { stripe } from '@/lib/stripe';
 import { isComplimentaryProEmail, upsertSubscriptionRecord } from '@/lib/subscription';
-import { supabase } from '@/lib/supabase';
+import { getVerifiedUser, unauthorizedResponse, forbiddenResponse } from '@/lib/server-auth';
+import { createServerSupabaseClient } from '@/lib/supabase';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(request: Request) {
   try {
+    const verifiedUser = await getVerifiedUser(request);
+    if (!verifiedUser) {
+      return unauthorizedResponse('Authentication required to manage your subscription.');
+    }
+
     const body = await request.json().catch(() => ({}));
-    const { userId, email, subscriptionId: explicitSubId, action = 'cancel' } = body;
+    const { subscriptionId: explicitSubId, action = 'cancel' } = body;
 
-    const cleanEmail = (email || '').trim().toLowerCase();
+    const userId = verifiedUser.id;
+    const cleanEmail = verifiedUser.email;
+    const serverSupabase = createServerSupabaseClient(verifiedUser.accessToken);
 
-    let targetSubId = explicitSubId;
+    let targetSubId = '';
     let customerIdForSync = '';
 
-    // 1. If targetSubId was not provided, look in Supabase first if userId is available
-    if (!targetSubId && userId && supabase) {
+    // 1. Always verify ownership via Supabase or Stripe for the authenticated user
+    if (serverSupabase) {
       try {
-        const { data } = await supabase
+        const { data } = await serverSupabase
           .from('subscriptions')
           .select('stripe_subscription_id, stripe_customer_id')
           .eq('user_id', userId)
@@ -33,7 +41,7 @@ export async function POST(request: Request) {
       }
     }
 
-    // 2. If still not found, look up customer by email in Stripe directly
+    // 2. If not found in Supabase, look up customer by verified email in Stripe directly
     if (!targetSubId && cleanEmail) {
       const customers = await stripe.customers.list({
         email: cleanEmail,
@@ -56,6 +64,10 @@ export async function POST(request: Request) {
           break;
         }
       }
+    }
+
+    if (explicitSubId && targetSubId && explicitSubId !== targetSubId) {
+      return forbiddenResponse('Subscription does not belong to the signed-in account.');
     }
 
     if (!targetSubId) {
@@ -96,6 +108,7 @@ export async function POST(request: Request) {
             subscriptionId: updatedSub.id,
             status: updatedSub.status,
             currentPeriodEnd: currentPeriodEndDate,
+            client: serverSupabase,
           });
         } catch (dbErr) {
           console.warn('[Stripe Cancel] Could not update Supabase status:', dbErr);
@@ -131,6 +144,7 @@ export async function POST(request: Request) {
             subscriptionId: updatedSub.id,
             status: 'canceling',
             currentPeriodEnd: currentPeriodEndDate,
+            client: serverSupabase,
           });
         } catch (dbErr) {
           console.warn('[Stripe Cancel] Could not update Supabase status:', dbErr);

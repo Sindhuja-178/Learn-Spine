@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { stripe } from '@/lib/stripe';
 import { upsertSubscriptionRecord } from '@/lib/subscription';
+import { createServerSupabaseClient } from '@/lib/supabase';
 import Stripe from 'stripe';
 
 export const dynamic = 'force-dynamic';
@@ -8,18 +9,25 @@ export const dynamic = 'force-dynamic';
 export async function POST(request: Request) {
   const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim();
   const signature = request.headers.get('stripe-signature');
+  const adminClient = createServerSupabaseClient();
 
   let event: Stripe.Event;
 
   try {
     const rawBody = await request.text();
 
-    if (webhookSecret && signature) {
+    if (webhookSecret) {
+      if (!signature) {
+        return NextResponse.json({ error: 'Missing Stripe webhook signature.' }, { status: 400 });
+      }
       event = stripe.webhooks.constructEvent(rawBody, signature, webhookSecret);
+    } else if (process.env.NODE_ENV === 'production') {
+      console.error('[Stripe Webhook] STRIPE_WEBHOOK_SECRET is not set in production.');
+      return NextResponse.json({ error: 'Webhook verification is not configured.' }, { status: 500 });
     } else {
-      // In local development or before setting webhook secret in Stripe Dashboard
+      // Only allow unsigned payloads in local non-production development when secret is unset
       event = JSON.parse(rawBody) as Stripe.Event;
-      console.warn('[Stripe Webhook] Received unverified event (STRIPE_WEBHOOK_SECRET not set)');
+      console.warn('[Stripe Webhook] Received unverified event (local dev mode, STRIPE_WEBHOOK_SECRET not set)');
     }
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Unknown webhook error';
@@ -50,6 +58,7 @@ export async function POST(request: Request) {
               status: subscription.status,
               priceId,
               currentPeriodEnd,
+              client: adminClient,
             });
             console.log(`[Stripe Webhook] Successfully activated subscription for user: ${userId}`);
           }
@@ -72,6 +81,7 @@ export async function POST(request: Request) {
             status: subscription.status,
             priceId,
             currentPeriodEnd,
+            client: adminClient,
           });
           console.log(`[Stripe Webhook] Updated subscription ${subscription.id} status to: ${subscription.status}`);
         }
@@ -89,6 +99,7 @@ export async function POST(request: Request) {
             customerId,
             subscriptionId: subscription.id,
             status: 'canceled',
+            client: adminClient,
           });
           console.log(`[Stripe Webhook] Marked subscription ${subscription.id} as canceled`);
         }

@@ -1,18 +1,34 @@
 import { NextResponse } from 'next/server';
 import { stripe } from '@/lib/stripe';
 import { isComplimentaryProEmail, upsertSubscriptionRecord } from '@/lib/subscription';
+import { getVerifiedUser, unauthorizedResponse } from '@/lib/server-auth';
+import { createServerSupabaseClient } from '@/lib/supabase';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(request: Request) {
   try {
+    const verifiedUser = await getVerifiedUser(request);
+    if (!verifiedUser) {
+      return unauthorizedResponse('Authentication required to check subscription status.');
+    }
+
     const body = await request.json().catch(() => ({}));
-    const { userId, email, includeDocuments } = body;
+    const { includeDocuments } = body;
 
-    const cleanEmail = (email || '').trim().toLowerCase();
+    const userId = verifiedUser.id;
+    const cleanEmail = verifiedUser.email;
 
-    if (!cleanEmail) {
-      return NextResponse.json({ isPro: false, status: 'none' });
+    // Grant instant complimentary VIP Pro access before querying Stripe
+    if (cleanEmail && isComplimentaryProEmail(cleanEmail)) {
+      return NextResponse.json({
+        isPro: true,
+        status: 'active',
+        customerId: 'complimentary_pro',
+        subscriptionId: 'complimentary_pro',
+        cancelAtPeriodEnd: false,
+        documents: null,
+      });
     }
 
     // 1. Query Stripe for customer by email
@@ -33,7 +49,7 @@ export async function POST(request: Request) {
 
       const activeSub = subscriptions.data.find(
         sub => sub.status === 'active' || sub.status === 'trialing'
-      ) || subscriptions.data[0];
+      );
 
       if (activeSub || includeDocuments) {
         foundCustomer = customer;
@@ -87,6 +103,7 @@ export async function POST(request: Request) {
 
           if (userId) {
             try {
+              const serverClient = createServerSupabaseClient(verifiedUser.accessToken);
               await upsertSubscriptionRecord({
                 userId,
                 customerId: customer.id,
@@ -94,6 +111,7 @@ export async function POST(request: Request) {
                 status: activeSub.status,
                 priceId,
                 currentPeriodEnd,
+                client: serverClient,
               });
             } catch (syncErr) {
               console.warn('[Stripe Sync] Could not upsert to Supabase:', syncErr);

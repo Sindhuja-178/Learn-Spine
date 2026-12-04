@@ -5,19 +5,15 @@ import {
   GitFork, 
   BookOpen, 
   CheckSquare, 
-  FileText, 
   Share2, 
   Copy, 
-  Check, 
-  ChevronLeft, 
-  ChevronRight,
-  Sparkles
+  Check
 } from 'lucide-react';
 import { FlowchartMode } from '@/components/study-modes/flowchart-mode';
-import { FlashcardMode } from '@/components/study-modes/flashcard-mode';
-import { QuizMode } from '@/components/study-modes/quiz-mode';
+import { FlashcardMode, type ConfidenceLevel } from '@/components/study-modes/flashcard-mode';
+import { QuizMode, type QuizSessionState } from '@/components/study-modes/quiz-mode';
 import { SourceViewerPane } from '@/components/workspace/source-viewer-pane';
-import type { StudyMaterial } from '@/types';
+import type { StudyMaterial, Flashcard, QuizQuestion } from '@/types';
 
 interface SplitWorkspaceProps {
   title: string;
@@ -26,6 +22,9 @@ interface SplitWorkspaceProps {
   shareId?: string | null;
   onShare?: () => void;
   onNewGuide?: () => void;
+  isPro?: boolean;
+  onRequirePro?: () => void;
+  onUpdateMaterials?: (updated: StudyMaterial) => void;
 }
 
 type StudyModeTab = 'flowchart' | 'flashcards' | 'quiz';
@@ -34,9 +33,10 @@ export function SplitWorkspace({
   title,
   materials,
   sourceText = '',
-  shareId,
   onShare,
-  onNewGuide
+  isPro = false,
+  onRequirePro,
+  onUpdateMaterials,
 }: SplitWorkspaceProps) {
   const [activeTab, setActiveTab] = useState<StudyModeTab>('flowchart');
   const [highlightTarget, setHighlightTarget] = useState<string | null>(null);
@@ -44,6 +44,73 @@ export function SplitWorkspace({
   const [mobileActiveView, setMobileActiveView] = useState<'source' | 'study'>('study');
   const [copiedShare, setCopiedShare] = useState(false);
   const [copiedModeContent, setCopiedModeContent] = useState(false);
+
+  const flashcardRatings = materials.progress?.flashcardRatings ?? {};
+  const quizState: QuizSessionState = {
+    currentIndex: materials.progress?.quizCurrentIndex ?? 0,
+    score: materials.progress?.quizScore ?? 0,
+    answers: materials.progress?.quizAnswers ?? [],
+    isComplete: materials.progress?.quizIsComplete ?? false,
+  };
+
+  const handleRatingsChange = useCallback(
+    (nextRatings: Record<number, ConfidenceLevel>) => {
+      onUpdateMaterials?.({
+        ...materials,
+        progress: {
+          ...materials.progress,
+          flashcardRatings: nextRatings,
+        },
+      });
+    },
+    [materials, onUpdateMaterials]
+  );
+
+  const handleQuizStateChange = useCallback(
+    (nextQuiz: QuizSessionState) => {
+      onUpdateMaterials?.({
+        ...materials,
+        progress: {
+          ...materials.progress,
+          quizCurrentIndex: nextQuiz.currentIndex,
+          quizScore: nextQuiz.score,
+          quizAnswers: nextQuiz.answers,
+          quizIsComplete: nextQuiz.isComplete,
+        },
+      });
+    },
+    [materials, onUpdateMaterials]
+  );
+
+  const handleUpdateCode = useCallback(
+    (newCode: string) => {
+      onUpdateMaterials?.({
+        ...materials,
+        mermaid_code: newCode,
+      });
+    },
+    [materials, onUpdateMaterials]
+  );
+
+  const handleUpdateFlashcards = useCallback(
+    (cards: Flashcard[]) => {
+      onUpdateMaterials?.({
+        ...materials,
+        flashcards: cards,
+      });
+    },
+    [materials, onUpdateMaterials]
+  );
+
+  const handleUpdateQuestions = useCallback(
+    (questions: QuizQuestion[]) => {
+      onUpdateMaterials?.({
+        ...materials,
+        quiz: questions,
+      });
+    },
+    [materials, onUpdateMaterials]
+  );
 
   // Bidirectional reference handler
   const handleSelectReference = useCallback((text: string) => {
@@ -85,7 +152,7 @@ export function SplitWorkspace({
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', gap: '1rem' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, gap: '0.75rem' }}>
       
       {/* Mobile viewport switcher: switches between Source & Study Tools on < 1024px */}
       <div
@@ -141,8 +208,10 @@ export function SplitWorkspace({
           display: 'grid',
           gridTemplateColumns: isSourceCollapsed ? '42px 1fr' : 'minmax(320px, 380px) 1fr',
           gap: '1.25rem',
-          minHeight: '750px',
-          height: 'calc(100vh - 140px)',
+          flex: 1,
+          minHeight: 0,
+          height: '100%',
+          overflow: 'hidden',
           transition: 'grid-template-columns 0.25s cubic-bezier(0.16, 1, 0.3, 1)'
         }}
       >
@@ -326,6 +395,26 @@ export function SplitWorkspace({
             </div>
           </div>
 
+          {/* Focus Summary Banner (when targeted to chapters, page ranges, or custom prompt) */}
+          {materials.focusSummary && (
+            <div
+              style={{
+                padding: '0.45rem 1.25rem',
+                backgroundColor: '#eef2ff',
+                borderBottom: '1px solid #c7d2fe',
+                color: '#3730a3',
+                fontSize: '0.76rem',
+                fontWeight: 500,
+                display: 'flex',
+                alignItems: 'center',
+                gap: '0.45rem',
+              }}
+            >
+              <span style={{ fontWeight: 700 }}>Target Focus:</span>
+              <span>{materials.focusSummary}</span>
+            </div>
+          )}
+
           {/* Active Study Tool Output Viewport */}
           <div
             style={{
@@ -339,6 +428,9 @@ export function SplitWorkspace({
               <FlowchartMode
                 code={materials.mermaid_code}
                 onSelectReference={handleSelectReference}
+                isPro={isPro}
+                onRequirePro={onRequirePro}
+                onUpdateCode={onUpdateMaterials ? handleUpdateCode : undefined}
               />
             )}
 
@@ -346,6 +438,9 @@ export function SplitWorkspace({
               <FlashcardMode
                 flashcards={materials.flashcards}
                 onSelectReference={handleSelectReference}
+                ratings={onUpdateMaterials ? flashcardRatings : undefined}
+                onRatingsChange={onUpdateMaterials ? handleRatingsChange : undefined}
+                onUpdateFlashcards={onUpdateMaterials ? handleUpdateFlashcards : undefined}
               />
             )}
 
@@ -353,6 +448,9 @@ export function SplitWorkspace({
               <QuizMode
                 questions={materials.quiz}
                 onSelectReference={handleSelectReference}
+                quizState={onUpdateMaterials ? quizState : undefined}
+                onQuizStateChange={onUpdateMaterials ? handleQuizStateChange : undefined}
+                onUpdateQuestions={onUpdateMaterials ? handleUpdateQuestions : undefined}
               />
             )}
           </div>

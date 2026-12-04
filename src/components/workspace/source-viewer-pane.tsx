@@ -32,6 +32,7 @@ export function SourceViewerPane({
   const [searchQuery, setSearchQuery] = useState('');
   const [fontSize, setFontSize] = useState<'sm' | 'md' | 'lg'>('md');
   const [copied, setCopied] = useState(false);
+  const [highlightStatus, setHighlightStatus] = useState<'matched' | 'unmatched' | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
   // Split source text into paragraphs
@@ -40,37 +41,98 @@ export function SourceViewerPane({
     return sourceText.split(/\n\s*\n/).filter((p) => p.trim().length > 0);
   }, [sourceText]);
 
+  // Count distinct [Page N] markers present in the extracted source text
+  const detectedPagesInSource = useMemo(() => {
+    if (!sourceText) return [];
+    const matches = sourceText.match(/\[Page \d+\]/g) || [];
+    return Array.from(new Set(matches.map((m) => m.replace(/\D+/g, ''))));
+  }, [sourceText]);
+
   // Clean target snippet for reference matching
-  const cleanHighlightSnippet = useMemo(() => {
-    if (!highlightTarget) return '';
-    return highlightTarget
-      .replace(/[^\w\s]/gi, ' ')
-      .trim()
-      .split(/\s+/)
-      .slice(0, 8)
-      .join(' ')
-      .toLowerCase();
+  const cleanHighlightTokens = useMemo(() => {
+    if (!highlightTarget) return { phrase: '', words: [] as string[] };
+    const cleaned = highlightTarget
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const stopWords = new Set([
+      'the', 'and', 'for', 'that', 'with', 'this', 'from', 'are', 'was',
+      'were', 'been', 'have', 'has', 'into', 'which', 'their', 'about', 'only',
+      'when', 'where', 'what', 'why', 'how', 'can', 'will', 'should', 'under'
+    ]);
+    const words = cleaned
+      .split(' ')
+      .filter((w) => w.length >= 3 && !stopWords.has(w));
+    return {
+      phrase: cleaned.split(' ').slice(0, 8).join(' '),
+      words: Array.from(new Set(words)),
+    };
   }, [highlightTarget]);
 
-  // Auto-scroll and highlight when highlightTarget changes
+  // Score paragraphs to find the true best matching excerpt (never jump on a single random word)
   useEffect(() => {
-    if (!cleanHighlightSnippet || !containerRef.current) return;
+    if (!highlightTarget || !containerRef.current) {
+      setHighlightStatus(null);
+      return;
+    }
 
-    // Search for element containing matching words
-    const elements = containerRef.current.querySelectorAll('.source-paragraph');
+    const elements = Array.from(containerRef.current.querySelectorAll('.source-paragraph'));
+    let bestEl: Element | null = null;
+    let bestScore = 0;
+
     for (const el of elements) {
-      const text = el.textContent?.toLowerCase() || '';
-      if (text.includes(cleanHighlightSnippet) || cleanHighlightSnippet.split(' ').some((word) => word.length > 4 && text.includes(word))) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        el.classList.add('highlight-target');
-        const timeout = setTimeout(() => {
-          el.classList.remove('highlight-target');
-          if (onClearHighlight) onClearHighlight();
-        }, 3500);
-        return () => clearTimeout(timeout);
+      const text = (el.textContent || '')
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+        .replace(/\s+/g, ' ');
+
+      let score = 0;
+      if (cleanHighlightTokens.phrase.length >= 12 && text.includes(cleanHighlightTokens.phrase)) {
+        score += 100;
+      }
+
+      let matchedWords = 0;
+      for (const word of cleanHighlightTokens.words) {
+        if (text.includes(word)) {
+          matchedWords += 1;
+        }
+      }
+
+      if (cleanHighlightTokens.words.length > 0) {
+        const overlapRatio = matchedWords / cleanHighlightTokens.words.length;
+        // Require either exact phrase or >=2 matching keywords (or 100% of a 1-word query)
+        if (matchedWords >= 2 || (cleanHighlightTokens.words.length === 1 && matchedWords === 1)) {
+          score += overlapRatio * 50 + matchedWords * 5;
+        }
+      }
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestEl = el;
       }
     }
-  }, [cleanHighlightSnippet, onClearHighlight]);
+
+    if (bestEl && bestScore > 0) {
+      setHighlightStatus('matched');
+      bestEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      bestEl.classList.add('highlight-target');
+      const targetEl = bestEl;
+      const timeout = setTimeout(() => {
+        targetEl.classList.remove('highlight-target');
+        setHighlightStatus(null);
+        if (onClearHighlight) onClearHighlight();
+      }, 4000);
+      return () => clearTimeout(timeout);
+    } else {
+      setHighlightStatus('unmatched');
+      const timeout = setTimeout(() => {
+        setHighlightStatus(null);
+        if (onClearHighlight) onClearHighlight();
+      }, 3500);
+      return () => clearTimeout(timeout);
+    }
+  }, [highlightTarget, cleanHighlightTokens, onClearHighlight]);
 
   const handleCopySource = () => {
     navigator.clipboard.writeText(sourceText);
@@ -254,23 +316,34 @@ export function SourceViewerPane({
         <div
           style={{
             padding: '0.35rem 0.75rem',
-            backgroundColor: '#fef9c3',
-            borderBottom: '1px solid #fef08a',
+            backgroundColor: highlightStatus === 'unmatched' ? '#fef2f2' : '#fef9c3',
+            borderBottom: highlightStatus === 'unmatched' ? '1px solid #fecaca' : '1px solid #fef08a',
             fontSize: '0.75rem',
-            color: '#854d0e',
+            color: highlightStatus === 'unmatched' ? '#991b1b' : '#854d0e',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between'
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-            <Highlighter className="w-3.5 h-3.5 text-amber-600" />
-            <span>Referenced Section Highlighted</span>
+            <Highlighter className="w-3.5 h-3.5" style={{ color: highlightStatus === 'unmatched' ? '#dc2626' : '#d97706' }} />
+            <span>
+              {highlightStatus === 'unmatched'
+                ? 'No exact source passage match found — try searching above'
+                : 'Referenced Section Highlighted'}
+            </span>
           </div>
           {onClearHighlight && (
             <button
               onClick={onClearHighlight}
-              style={{ border: 'none', background: 'transparent', fontSize: '0.7rem', color: '#a16207', cursor: 'pointer', fontWeight: 600 }}
+              style={{
+                border: 'none',
+                background: 'transparent',
+                fontSize: '0.7rem',
+                color: highlightStatus === 'unmatched' ? '#b91c1c' : '#a16207',
+                cursor: 'pointer',
+                fontWeight: 600
+              }}
             >
               Dismiss
             </button>
@@ -327,10 +400,16 @@ export function SourceViewerPane({
           alignItems: 'center',
           justifyContent: 'space-between',
           fontSize: '0.75rem',
-          color: '#64748b'
+          color: '#64748b',
+          gap: '0.5rem',
         }}
       >
-        <span>{sourceText.split(/\s+/).filter(Boolean).length} words</span>
+        <span>
+          {detectedPagesInSource.length > 0
+            ? `${detectedPagesInSource.length} pages (p.${detectedPagesInSource[0]}–${detectedPagesInSource[detectedPagesInSource.length - 1]}) • `
+            : ''}
+          {sourceText.split(/\s+/).filter(Boolean).length.toLocaleString()} words
+        </span>
         <span>{paragraphs.length} paragraphs</span>
       </div>
     </div>
